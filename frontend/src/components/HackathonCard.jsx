@@ -1,4 +1,5 @@
 import React from 'react';
+import AddToCalendarButton from './AddToCalendarButton';
 
 function HackathonCard({ data, onAdd, onRemove }) {
     const locationType = data.location?.type || 'online';
@@ -92,7 +93,7 @@ function HackathonCard({ data, onAdd, onRemove }) {
             )}
 
             {/* Action Buttons */}
-            <div className="flex gap-2 mt-auto">
+            <div className="flex gap-2 mt-auto flex-wrap">
                 {data.addedToRounds ? (
                     <button
                         onClick={() => onRemove && onRemove(data._id)}
@@ -107,9 +108,13 @@ function HackathonCard({ data, onAdd, onRemove }) {
                         className="flex-1 bg-blue-500 hover:bg-blue-600 text-white font-semibold 
                                    py-2 px-4 rounded-xl transition-colors duration-200"
                     >
-                        Add to Calendar
+                        Add to My Rounds
                     </button>
                 )}
+                
+                {/* Google Calendar Integration - persists across pages */}
+                <AddToCalendarButton event={data} />
+                
                 {data.links?.website && (
                     <a
                         href={data.links.website}

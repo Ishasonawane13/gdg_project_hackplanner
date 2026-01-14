@@ -1,0 +1,17 @@
+# Ignore environment variables and sensitive files
+.env
+.env.*
+# Firebase service account key
+config/serviceAccountKey.json
+# Python cache
+__pycache__/
+*.pyc
+# Node modules
+node_modules/
+# Data and backup files
+scraper/data/
+*.sqlite3
+*.log
+# OS files
+.DS_Store
+Thumbs.db

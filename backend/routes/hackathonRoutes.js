@@ -3,15 +3,18 @@ const express = require('express');
 const { spawn } = require('child_process');
 const path = require('path');
 
+
+const authenticateFirebaseToken = require('../middleware/authenticateFirebaseToken');
 const router = express.Router();
 
+// Use Firestore controller instead of MongoDB
 const {
     getAllHackathon,
     createHackathon,
     addToCalendar,
     removeFromCalendar,
     getMyRounds
-} = require('../controllers/hackathonController');
+} = require('../controllers/hackathonControllerFirestore');
 
 router.get('/', getAllHackathon);
 router.post('/', createHackathon);
@@ -19,18 +22,14 @@ router.patch('/:id/add', addToCalendar);
 router.patch('/:id/remove', removeFromCalendar);
 router.get('/myrounds', getMyRounds);
 
-// Track scraper status
 let scraperStatus = { running: false, lastRun: null, lastResult: null };
 
-// Get scraper status
 router.get('/scrape/status', (req, res) => {
     res.json(scraperStatus);
 });
 
-// Scraper endpoint - runs in background
-router.post('/scrape', async (req, res) => {
+router.post('/scrape', authenticateFirebaseToken, async (req, res) => {
     try {
-        // Prevent multiple simultaneous runs
         if (scraperStatus.running) {
             return res.json({
                 success: false,
@@ -43,7 +42,6 @@ router.post('/scrape', async (req, res) => {
         scraperStatus.running = true;
         scraperStatus.lastRun = new Date();
 
-        // Respond immediately - scraper runs in background
         res.json({
             success: true,
             message: 'Scraper started! This may take 1-2 minutes. Refresh the page to see new hackathons.'

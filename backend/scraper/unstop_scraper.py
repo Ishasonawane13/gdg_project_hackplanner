@@ -1,9 +1,11 @@
 import sys
 import io
+import spacy
 
-# Fix Windows console encoding for emojis
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
 sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+
+nlp = spacy.load("en_core_web_sm")
 
 from playwright.sync_api import sync_playwright
 import json
@@ -11,25 +13,20 @@ import time
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from pymongo import MongoClient
-from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
-from bson import ObjectId
 from dotenv import load_dotenv
 import html
 
-# Custom JSON encoder for MongoDB ObjectId and datetime
-class MongoJSONEncoder(json.JSONEncoder):
+import firebase_admin
+from firebase_admin import credentials, firestore
+
+class JSONEncoder(json.JSONEncoder):
     def default(self, o):
-        if isinstance(o, ObjectId):
-            return str(o)
         if isinstance(o, datetime):
             return o.isoformat()
         return super().default(o)
 
-# Load environment variables
 load_dotenv()
 
-# Target URL for hackathons
 TARGET_URL = 'https://unstop.com/hackathons?oppstatus=open&domain=2&course=6&specialization=Information%20Technology&usertype=students&passingOutYear=2027'
 
 def extract_date_from_text(text):
@@ -114,25 +111,32 @@ def determine_hackathon_status(deadline_date, text):
     except (ValueError, TypeError) as e:
         return "upcoming"
 
-def save_to_mongodb(hackathon_data):
-    """Save scraped hackathon data to MongoDB with duplicate prevention"""
-    client = None
+def save_to_firestore(hackathon_data):
+    """Save scraped hackathon data to Firestore with duplicate prevention"""
     try:
-        from bson import ObjectId
-        mongodb_uri = os.getenv('MONGODB_URI', 'mongodb://localhost:27017')
-        
-        # Validate URI
-        if not mongodb_uri or not mongodb_uri.startswith('mongodb'):
-            print("Invalid MongoDB URI")
-            return 0
+        # Initialize Firebase Admin if not already done
+        if not firebase_admin._apps:
+            # Path to service account key (relative to scraper folder)
+            cred_path = os.path.join(os.path.dirname(__file__), '..', 'config', 'serviceAccountKey.json')
             
-        client = MongoClient(mongodb_uri, serverSelectionTimeoutMS=5000)
+            if not os.path.exists(cred_path):
+                print("=" * 50)
+                print("ERROR: serviceAccountKey.json not found!")
+                print("=" * 50)
+                print("\nTo fix this:")
+                print("1. Go to Firebase Console")
+                print("2. Project Settings → Service accounts")
+                print("3. Click 'Generate new private key'")
+                print("4. Save as: backend/config/serviceAccountKey.json")
+                print("=" * 50)
+                return 0
+            
+            cred = credentials.Certificate(cred_path)
+            firebase_admin.initialize_app(cred)
+            print("[OK] Firebase initialized successfully")
         
-        # Test connection
-        client.admin.command('ping')
-        
-        db = client['hackplanner']
-        collection = db['hackathons']
+        db = firestore.client()
+        hackathons_ref = db.collection('hackathons')
         
         inserted_count = 0
         updated_count = 0
@@ -146,64 +150,43 @@ def save_to_mongodb(hackathon_data):
                     skipped_count += 1
                     continue
 
-                # Build dedupe query: title + website when available
-                query = {'title': title}
-                website = hackathon.get('links', {}).get('website')
-                if website:
-                    # Validate URL
-                    if website.startswith(('http://', 'https://')):
-                        query['links.website'] = website
-
+                # Check for existing hackathon by title
+                existing_query = list(hackathons_ref.where('title', '==', title).limit(1).stream())
+                
                 now = datetime.utcnow()
+                hackathon['updatedAt'] = now.isoformat()
 
-                result = collection.update_one(
-                    query,
-                    {
-                        '$set': {
-                            **hackathon,
-                            'updatedAt': now
-                        },
-                        '$setOnInsert': {
-                            'createdAt': now
-                        }
-                    },
-                    upsert=True
-                )
-
-                if result.upserted_id is not None:
-                    inserted_count += 1
-                    print(f" Inserted: {hackathon['title'][:50]}...")
-                else:
+                if len(existing_query) > 0:
+                    # Update existing
+                    doc_id = existing_query[0].id
+                    hackathons_ref.document(doc_id).update(hackathon)
                     updated_count += 1
-                    print(f"Updated: {hackathon['title'][:50]}...")
+                    print(f"[UPDATE] {title[:50]}...")
+                else:
+                    # Insert new
+                    hackathon['createdAt'] = now.isoformat()
+                    hackathon['addedToRounds'] = False
+                    hackathons_ref.add(hackathon)
+                    inserted_count += 1
+                    print(f"[NEW] {title[:50]}...")
 
             except Exception as e:
-                print(f" Error: {str(e)[:80]}")
+                print(f"[ERROR] {str(e)[:80]}")
                 skipped_count += 1
                 continue
         
-        print(f"\n Summary:")
+        print(f"\n--- Summary ---")
         print(f"  Inserted: {inserted_count} new hackathons")
-        print(f" Updated: {updated_count} existing hackathons")
+        print(f"  Updated: {updated_count} existing hackathons")
         print(f"  Skipped: {skipped_count} due to errors")
         
         return inserted_count + updated_count
         
-    except (ConnectionFailure, ServerSelectionTimeoutError) as e:
-        print("MongoDB connection error: Could not connect to database")
-        return 0
-    except ValueError as e:
-        print(f"Configuration error: {str(e)}")
-        return 0
     except Exception as e:
-        print(f"Error saving to MongoDB: {type(e).__name__}")
+        print(f"[ERROR] Saving to Firestore: {type(e).__name__}: {str(e)}")
+        import traceback
+        traceback.print_exc()
         return 0
-    finally:
-        if client:
-            try:
-                client.close()
-            except Exception:
-                pass
 
 def scrape_hackathons():
     """
@@ -538,22 +521,22 @@ def scrape_hackathons():
 
 if __name__ == "__main__":
     print("=" * 60)
-    print(" Unstop Hackathon Scraper - Enhanced Version")
+    print(" Unstop Hackathon Scraper - Firestore Version")
     print("=" * 60)
     
     # Scrape hackathons
     hackathons = scrape_hackathons()
     
-    # Save to MongoDB
+    # Save to Firestore
     if hackathons:
-        print("\n Saving to MongoDB...")
-        inserted_count = save_to_mongodb(hackathons)
-        print(f" Process complete! {inserted_count} hackathons saved.")
+        print("\n[SAVING] Saving to Firestore...")
+        inserted_count = save_to_firestore(hackathons)
+        print(f"[DONE] Process complete! {inserted_count} hackathons saved to Firestore.")
         
         # Also save to JSON file for backup
         os.makedirs('data', exist_ok=True)
         with open('data/scraped_hackathons.json', 'w', encoding='utf-8') as f:
-            json.dump(hackathons, f, indent=2, ensure_ascii=False, cls=MongoJSONEncoder)
-        print("Data also saved to data/scraped_hackathons.json")
+            json.dump(hackathons, f, indent=2, ensure_ascii=False, cls=JSONEncoder)
+        print("[BACKUP] Also saved to data/scraped_hackathons.json")
     else:
-        print("No hackathons were scraped.")
+        print("[FAIL] No hackathons were scraped.")
